@@ -28,10 +28,13 @@ Uso:
 import argparse
 import base64
 import csv
+import json
 import math
 import os
 import sys
 import time
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -101,10 +104,18 @@ class CsvTail:
         self.partial = ""
 
     def read(self):
-        with open(self.path, newline="") as f:
-            f.seek(self.pos)
-            chunk = f.read()
-            self.pos = f.tell()
+        # O CSV fica no disco do Windows (/mnt/c): de vez em quando a leitura falha por um instante
+        # (em 28/11 às 20:06 UTC: "OSError: [Errno 61] No data available" derrubou a campanha).
+        # Nada se perde, o exporter segue gravando: só tenta de novo na próxima volta.
+        try:
+            with open(self.path, newline="") as f:
+                f.seek(self.pos)
+                chunk = f.read()
+                self.pos = f.tell()
+        except OSError as e:
+            print(f"\n  [{now_iso()}] aviso: falha ao ler o CSV ({e}); tentando de novo", flush=True)
+            time.sleep(2)
+            return []
         lines = (self.partial + chunk).split("\n")
         self.partial = lines.pop()  # linha ainda sendo escrita
         rows = []
@@ -128,6 +139,9 @@ def main():
     ap.add_argument("--attempts", type=int, default=3, help="reenvios antes de seguir sem o ED")
     ap.add_argument("--stall-timeout", type=float, default=300,
                     help="sem pacote novo de um ED por esse tempo (s), a etapa segue sem ele")
+    ap.add_argument("--gw-timeout", type=float, default=120,
+                    help="sem estatística do gateway por esse tempo (s), a campanha pausa e refaz a etapa (0 = desliga)")
+    ap.add_argument("--prometheus", default="http://localhost:9090", help="Prometheus da stack (estatísticas do gateway)")
     ap.add_argument("--start-at", help="rótulo da etapa a partir da qual começar")
     ap.add_argument("--data-dir", default=DATA_DIR)
     ap.add_argument("--poll", type=float, default=1.0, help="(teste) intervalo de leitura do CSV")
@@ -194,102 +208,159 @@ def main():
     commanded = {}  # ed -> estado já comandado: ("sf", n) ou ("standby", poll_sf)
     commanded_txp = {}  # ed -> potência já comandada: (i,) fixa ou tupla de varredura
     absent = set()  # EDs que não confirmaram: seguem recebendo comandos, mas ninguém espera por eles
-    try:
-        for label, sf_map, packets, txp in steps:
-            poll_sf = poll_sf_for(set(sf_map.values()))
-            wanted = {ed: ("sf", sf_map[ed]) if ed in sf_map else ("standby", poll_sf) for ed in eds}
-            set_step("")  # pacotes da troca de etapa não entram em nenhuma etapa
-            notes = [] if txp == FIXED_MAX_POWER else ["txp=" + ",".join(map(str, txp))]
-            print(f"\n[{now_iso()}] {label}: ativos " + ", ".join(f"{d}=SF{s}" for d, s in sf_map.items())
-                  + ("" if txp == FIXED_MAX_POWER else f" | varredura de potência {list(txp)}"))
+    class GatewayDown(Exception):
+        """O gateway parou de mandar estatísticas: nada mais chega, a etapa não pode continuar."""
 
-            # 1) Comanda quem precisa mudar e espera confirmação no CSV.
-            pending = {ed for ed in eds if commanded.get(ed) != wanted[ed]
-                       or (ed in sf_map and commanded_txp.get(ed) != txp)}
-            for attempt in range(1, args.attempts + 1):
-                for ed in sorted(pending):
-                    kind, value = wanted[ed]
-                    commands = []
-                    if commanded.get(ed) != wanted[ed] or attempt > 1:
-                        commands.append((SF_CMD_PORT, [value] if kind == "sf" else [0, value]))
-                    if ed in sf_map and (commanded_txp.get(ed) != txp or attempt > 1):
-                        commands.append((TXP_CMD_PORT, list(txp)))
-                    send(ed, commands)
-                    commanded[ed] = wanted[ed]
-                    if ed in sf_map:
-                        commanded_txp[ed] = txp
-                to_wait = pending - absent
-                sent_at = time.time()
-                deadline = sent_at + args.confirm_timeout
-                last_data, at_target, confirmed = {}, set(), set()
-                while time.time() < deadline:
-                    for r in tail.read():
-                        ed = name_by_eui.get(r["dev_eui"])
-                        if ed is None:
-                            continue
-                        last_data[ed] = time.time()
-                        if wanted[ed] == ("sf", int(r["sf"] or 0)) and power_ok(txp, r):
-                            at_target.add(ed)
-                    # Ativo: já mandou dado no SF e na potência pedidos. Standby: parou de mandar dados (as
-                    # consultas da porta 3 não chegam ao CSV) por mais de 2 intervalos.
-                    quiet = lambda ed: time.time() - max(last_data.get(ed, 0), sent_at) > 2 * args.interval + 2
-                    confirmed = {ed for ed in pending
-                                 if (ed in at_target if wanted[ed][0] == "sf" else quiet(ed))}
-                    if confirmed >= to_wait:
-                        break
-                    time.sleep(args.poll)
-                absent -= confirmed  # ausente que respondeu volta ao normal
-                pending -= confirmed
-                if not pending - absent:
-                    break
-                print(f"  sem confirmação (tentativa {attempt}/{args.attempts}): {sorted(pending - absent)}")
-            if pending - absent:
-                print(f"  seguindo sem {sorted(pending - absent)}; nas próximas etapas eles recebem o comando sem espera")
-                absent |= pending
-            if pending:
-                notes.append("sem confirmacao: " + " ".join(sorted(pending)))
+    gw_checked_at = [0.0]
 
-            # 2) Mede: conta pacotes transmitidos (avanço do FCnt) por ED ativo.
-            set_step(label)
-            start = now_iso()
-            first, last, resent = {}, {}, set()
-            active = [ed for ed in sf_map if ed not in pending]
-            progress_at = {ed: time.time() for ed in active}
-            while True:
+    def gateway_age():
+        """Segundos desde a última estatística do gateway (via Prometheus); None se não der para saber."""
+        try:
+            q = urllib.parse.urlencode({"query": "time() - max(chirpstack_gateway_stats_last_seen_timestamp_seconds)"})
+            with urllib.request.urlopen(f"{args.prometheus}/api/v1/query?{q}", timeout=5) as resp:
+                result = json.load(resp)["data"]["result"]
+            return float(result[0]["value"][1]) if result else None
+        except Exception:
+            return None  # Prometheus fora do ar: não pausa a campanha por isso
+
+    def check_gateway(force=False):
+        if args.gw_timeout <= 0 or (not force and time.time() - gw_checked_at[0] < 10):
+            return
+        gw_checked_at[0] = time.time()
+        age = gateway_age()
+        if age is not None and age > args.gw_timeout:
+            raise GatewayDown(age)
+
+    def wait_gateway(age):
+        set_step("")  # nada do que chegar durante a queda entra em etapa
+        print(f"\n\a  !!! [{now_iso()}] GATEWAY SEM ESTATÍSTICAS há {age:.0f} s: campanha PAUSADA. Reinicie o"
+              " lora_pkt_fwd (janela 0); a etapa é refeita quando ele voltar.", flush=True)
+        waited = time.time()
+        while True:
+            time.sleep(15)
+            age = gateway_age()
+            if age is not None and age < min(45, args.gw_timeout):
+                print(f"  [{now_iso()}] gateway voltou; refazendo a etapa", flush=True)
+                return
+            if time.time() - waited >= 300:
+                waited = time.time()
+                print(f"  [{now_iso()}] ainda aguardando o gateway (última estatística há {age or 0:.0f} s)", flush=True)
+
+    def run_step(label, sf_map, packets, txp, redone):
+        nonlocal absent
+        poll_sf = poll_sf_for(set(sf_map.values()))
+        wanted = {ed: ("sf", sf_map[ed]) if ed in sf_map else ("standby", poll_sf) for ed in eds}
+        set_step("")  # pacotes da troca de etapa não entram em nenhuma etapa
+        notes = [] if txp == FIXED_MAX_POWER else ["txp=" + ",".join(map(str, txp))]
+        if redone:
+            notes.append(f"gateway caiu; etapa refeita ({redone}x)")
+        check_gateway(force=True)
+        print(f"\n[{now_iso()}] {label}: ativos " + ", ".join(f"{d}=SF{s}" for d, s in sf_map.items())
+              + ("" if txp == FIXED_MAX_POWER else f" | varredura de potência {list(txp)}"))
+
+        # 1) Comanda quem precisa mudar e espera confirmação no CSV.
+        pending = {ed for ed in eds if commanded.get(ed) != wanted[ed]
+                   or (ed in sf_map and commanded_txp.get(ed) != txp)}
+        for attempt in range(1, args.attempts + 1):
+            for ed in sorted(pending):
+                kind, value = wanted[ed]
+                commands = []
+                if commanded.get(ed) != wanted[ed] or attempt > 1:
+                    commands.append((SF_CMD_PORT, [value] if kind == "sf" else [0, value]))
+                if ed in sf_map and (commanded_txp.get(ed) != txp or attempt > 1):
+                    commands.append((TXP_CMD_PORT, list(txp)))
+                send(ed, commands)
+                commanded[ed] = wanted[ed]
+                if ed in sf_map:
+                    commanded_txp[ed] = txp
+            to_wait = pending - absent
+            sent_at = time.time()
+            deadline = sent_at + args.confirm_timeout
+            last_data, at_target, confirmed = {}, set(), set()
+            while time.time() < deadline:
+                check_gateway()
                 for r in tail.read():
                     ed = name_by_eui.get(r["dev_eui"])
-                    if ed is None or not r["f_cnt"]:
+                    if ed is None:
                         continue
-                    if ed not in sf_map:
-                        if ed not in resent:  # um reenvio de standby por etapa basta
-                            notes.append(f"{ed} enviou dados fora da etapa")
-                            send(ed, [(SF_CMD_PORT, [0, poll_sf])])
-                            resent.add(ed)
-                        continue
-                    if r["sf"] != str(sf_map[ed]) or not power_ok(txp, r):
-                        continue
-                    if ed in absent:  # voltou a transmitir no SF certo: entra na próxima etapa
-                        absent.discard(ed)
-                        continue
-                    f = int(r["f_cnt"])
-                    first.setdefault(ed, f)
-                    last[ed] = f
-                    progress_at[ed] = time.time()
-                for ed in list(active):
-                    if time.time() - progress_at[ed] > args.stall_timeout:
-                        notes.append(f"{ed} parou de transmitir")
-                        print(f"\n  {ed} sem pacotes há {args.stall_timeout:.0f} s; etapa segue sem ele")
-                        active.remove(ed)
-                sent = {ed: last[ed] - first[ed] + 1 if ed in first else 0 for ed in active}
-                print(f"\r  {label}: " + " ".join(f"{ed.replace('rak4630-sensor1', 'ED1')}={n}" for ed, n in sent.items()),
-                      end="", flush=True)
-                if all(n >= packets for n in sent.values()):
+                    last_data[ed] = time.time()
+                    if wanted[ed] == ("sf", int(r["sf"] or 0)) and power_ok(txp, r):
+                        at_target.add(ed)
+                # Ativo: já mandou dado no SF e na potência pedidos. Standby: parou de mandar dados (as
+                # consultas da porta 3 não chegam ao CSV) por mais de 2 intervalos.
+                quiet = lambda ed: time.time() - max(last_data.get(ed, 0), sent_at) > 2 * args.interval + 2
+                confirmed = {ed for ed in pending
+                             if (ed in at_target if wanted[ed][0] == "sf" else quiet(ed))}
+                if confirmed >= to_wait:
                     break
                 time.sleep(args.poll)
-            print()
-            logw.writerow([label, start, now_iso(), " ".join(sf_map), " ".join(map(str, sf_map.values())), poll_sf,
-                           " ".join(f"{ed}:{n}" for ed, n in sent.items()), "; ".join(dict.fromkeys(notes))])
-            log.flush()
+            absent -= confirmed  # ausente que respondeu volta ao normal
+            pending -= confirmed
+            if not pending - absent:
+                break
+            print(f"  sem confirmação (tentativa {attempt}/{args.attempts}): {sorted(pending - absent)}")
+        if pending - absent:
+            print(f"  seguindo sem {sorted(pending - absent)}; nas próximas etapas eles recebem o comando sem espera")
+            absent |= pending
+        if pending:
+            notes.append("sem confirmacao: " + " ".join(sorted(pending)))
+
+        # 2) Mede: conta pacotes transmitidos (avanço do FCnt) por ED ativo.
+        set_step(label)
+        start = now_iso()
+        first, last, resent = {}, {}, set()
+        active = [ed for ed in sf_map if ed not in pending]
+        progress_at = {ed: time.time() for ed in active}
+        while True:
+            check_gateway()
+            for r in tail.read():
+                ed = name_by_eui.get(r["dev_eui"])
+                if ed is None or not r["f_cnt"]:
+                    continue
+                if ed not in sf_map:
+                    if ed not in resent:  # um reenvio de standby por etapa basta
+                        notes.append(f"{ed} enviou dados fora da etapa")
+                        send(ed, [(SF_CMD_PORT, [0, poll_sf])])
+                        resent.add(ed)
+                    continue
+                if r["sf"] != str(sf_map[ed]) or not power_ok(txp, r):
+                    continue
+                if ed in absent:  # voltou a transmitir no SF certo: entra na próxima etapa
+                    absent.discard(ed)
+                    continue
+                f = int(r["f_cnt"])
+                first.setdefault(ed, f)
+                last[ed] = f
+                progress_at[ed] = time.time()
+            for ed in list(active):
+                if time.time() - progress_at[ed] > args.stall_timeout:
+                    notes.append(f"{ed} parou de transmitir")
+                    print(f"\n  {ed} sem pacotes há {args.stall_timeout:.0f} s; etapa segue sem ele")
+                    active.remove(ed)
+            sent = {ed: last[ed] - first[ed] + 1 if ed in first else 0 for ed in active}
+            print(f"\r  {label}: " + " ".join(f"{ed.replace('rak4630-sensor1', 'ED1')}={n}" for ed, n in sent.items()),
+                  end="", flush=True)
+            if all(n >= packets for n in sent.values()):
+                break
+            time.sleep(args.poll)
+        print()
+        logw.writerow([label, start, now_iso(), " ".join(sf_map), " ".join(map(str, sf_map.values())), poll_sf,
+                       " ".join(f"{ed}:{n}" for ed, n in sent.items()), "; ".join(dict.fromkeys(notes))])
+        log.flush()
+
+    try:
+        for label, sf_map, packets, txp in steps:
+            redone = 0
+            while True:
+                try:
+                    run_step(label, sf_map, packets, txp, redone)
+                    break
+                except GatewayDown as e:
+                    redone += 1
+                    wait_gateway(e.args[0])
+                    # Comandos enviados durante a queda podem ter se perdido: reenvia tudo na etapa refeita.
+                    commanded.clear()
+                    commanded_txp.clear()
     except KeyboardInterrupt:
         print("\nInterrompido. Para retomar use --start-at com a etapa atual.")
     finally:
