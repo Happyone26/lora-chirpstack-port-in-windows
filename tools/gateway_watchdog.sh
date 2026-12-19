@@ -7,8 +7,10 @@
 # Aconteceu em 28/11/2026 às 16:49 UTC. Este script reinicia o processo quando passa
 # --timeout segundos sem um relatório de estatísticas ("##### END #####", a cada 30 s).
 #
-# Uso (na janela 0 do tmux, no lugar de "sudo ./lora_pkt_fwd"):
-#     sudo ~/rak/tools/gateway_watchdog.sh
+# Uso (na janela 0 do tmux, no lugar de "sudo ./lora_pkt_fwd"), SEM sudo: o RAK7371 é USB, o
+# lora_pkt_fwd só precisa da porta serial (grupo dialout) — o reset por GPIO que exige root é só
+# para gateways SPI. Sem sudo, o próprio usuário (e o Claude) consegue reiniciar os processos.
+#     ~/rak/tools/gateway_watchdog.sh
 # Variáveis opcionais: TIMEOUT=90 (s sem estatística), GRACE=120 (s de partida antes de vigiar),
 #     PKT_FWD_DIR (pasta do lora_pkt_fwd), PKT_FWD (executável), LOG (eventos do watchdog).
 # Ctrl+C encerra o watchdog e o lora_pkt_fwd.
@@ -34,7 +36,7 @@ trap cleanup INT TERM
 cd "$PKT_FWD_DIR" || { echo "pasta $PKT_FWD_DIR não existe"; exit 1; }
 # Nunca mata um lora_pkt_fwd que não foi este script que iniciou: se já há um rodando, recusa.
 if pgrep -x "$(basename "$PKT_FWD")" >/dev/null; then
-    echo "Já existe um $(basename "$PKT_FWD") rodando. Encerre-o antes (sudo pkill -9 -f $(basename "$PKT_FWD")) e rode de novo."
+    echo "Já existe um $(basename "$PKT_FWD") rodando. Encerre-o antes (pkill -9 -x $(basename "$PKT_FWD"); se ele foi iniciado com sudo: sudo pkill -9 -x $(basename "$PKT_FWD")) e rode de novo."
     exit 1
 fi
 

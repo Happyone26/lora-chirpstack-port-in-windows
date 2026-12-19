@@ -24,6 +24,7 @@ Uso:
     ./run_campaign.py --plan A --eds 1-8         # só A, com ED1..ED8 (nessa ordem de entrada)
     ./run_campaign.py --start-at A_N05_SF07      # retoma a partir de uma etapa
     ./run_campaign.py --plan P --eds 1-8         # campanha de potência com ED1..ED8
+    ./run_campaign.py --plan SABP --eds 1-8 --only A_N08_SF09 B_SF07-12   # refaz só essas etapas
 """
 import argparse
 import base64
@@ -143,6 +144,8 @@ def main():
                     help="sem estatística do gateway por esse tempo (s), a campanha pausa e refaz a etapa (0 = desliga)")
     ap.add_argument("--prometheus", default="http://localhost:9090", help="Prometheus da stack (estatísticas do gateway)")
     ap.add_argument("--start-at", help="rótulo da etapa a partir da qual começar")
+    ap.add_argument("--only", nargs="+", metavar="ETAPA",
+                    help="roda só estas etapas (na ordem do plano) e encerra; use o mesmo --plan/--eds da campanha")
     ap.add_argument("--data-dir", default=DATA_DIR)
     ap.add_argument("--poll", type=float, default=1.0, help="(teste) intervalo de leitura do CSV")
     ap.add_argument("--dry-run", action="store_true")
@@ -156,11 +159,22 @@ def main():
     if not 2 <= len(sweep) <= 15 or any(not 0 <= x <= 14 for x in sweep) or any(sf not in SFS for sf in p_sfs):
         sys.exit("--txp-sweep: 2 a 15 índices entre 0 e 14; --p-sfs: SFs entre 7 e 12")
     steps = build_plan(args.plan, eds, args.packets, args.packets_alone, sweep, p_sfs, args.packets_per_level)
+    all_steps = steps  # plano completo, para o progresso contar também o que foi feito em execuções anteriores
+    if args.only and args.start_at:
+        sys.exit("Use --only ou --start-at, não os dois.")
+    if args.only:
+        labels = [s[0] for s in steps]
+        unknown = [o for o in args.only if o not in labels]
+        if unknown:
+            sys.exit(f"Etapas que não existem no plano {args.plan} com --eds {' '.join(args.eds)}: {unknown}")
+        # Progresso conta só as etapas escolhidas (a campanha original já está completa).
+        steps = all_steps = [s for s in steps if s[0] in args.only]
     if args.start_at:
         labels = [s[0] for s in steps]
         if args.start_at not in labels:
             sys.exit(f"Etapa {args.start_at} não existe no plano.")
         steps = steps[labels.index(args.start_at):]
+    offset = len(all_steps) - len(steps)  # etapas do plano já feitas antes desta execução
 
     est_min = sum(n * args.interval + 30 for _, _, n, _ in steps) / 60
     print(f"Plano {args.plan}: {len(steps)} etapas, EDs na ordem {eds}")
@@ -205,6 +219,34 @@ def main():
             call("POST", f"/devices/{eui[ed]}/queue", {"queueItem": {
                 "confirmed": False, "fPort": port, "data": base64.b64encode(bytes(payload)).decode()}})
 
+    run_started = time.time()
+    est = lambda step: step[2] * args.interval + 30  # duração estimada de uma etapa (s)
+    progress_file = os.path.join(args.data_dir, "progress.json")
+
+    def progress(index):
+        """Barra da campanha inteira; previsão de fim pelo ritmo real desta execução."""
+        total = len(all_steps)
+        done_here = index - offset
+        ratio = 1.0
+        if done_here >= 2:  # ritmo real / estimado nas etapas já feitas nesta execução
+            ratio = (time.time() - run_started) / sum(est(st) for st in all_steps[offset:index])
+        eta = time.time() + ratio * sum(est(st) for st in all_steps[index:])
+        phase = all_steps[index][0][0] if index < total else all_steps[-1][0][0]
+        in_phase = [st for st in all_steps if st[0][0] == phase]
+        phase_pos = sum(1 for st in all_steps[:index] if st[0][0] == phase)
+        pct = 100 * index / total
+        bar = "#" * int(pct // 5) + "-" * (20 - int(pct // 5))
+        try:
+            with open(progress_file, "w") as f:
+                json.dump({"done": index, "total": total, "phase": phase, "phase_done": phase_pos,
+                           "phase_total": len(in_phase), "step": all_steps[index][0] if index < total else "",
+                           "eta": int(eta), "updated": int(time.time())}, f)
+        except OSError:
+            pass  # o progresso é só informativo; nunca derruba a campanha
+        return (f"[{bar}] {pct:.0f}% etapa {min(index + 1, total)}/{total} | fase {phase} {phase_pos}/{len(in_phase)}"
+                f" | fim ~{datetime.fromtimestamp(eta).astimezone():%d/%m %H:%M}")
+
+    interrupted = False
     commanded = {}  # ed -> estado já comandado: ("sf", n) ou ("standby", poll_sf)
     commanded_txp = {}  # ed -> potência já comandada: (i,) fixa ou tupla de varredura
     absent = set()  # EDs que não confirmaram: seguem recebendo comandos, mas ninguém espera por eles
@@ -246,7 +288,7 @@ def main():
                 waited = time.time()
                 print(f"  [{now_iso()}] ainda aguardando o gateway (última estatística há {age or 0:.0f} s)", flush=True)
 
-    def run_step(label, sf_map, packets, txp, redone):
+    def run_step(label, sf_map, packets, txp, redone, bar):
         nonlocal absent
         poll_sf = poll_sf_for(set(sf_map.values()))
         wanted = {ed: ("sf", sf_map[ed]) if ed in sf_map else ("standby", poll_sf) for ed in eds}
@@ -255,7 +297,7 @@ def main():
         if redone:
             notes.append(f"gateway caiu; etapa refeita ({redone}x)")
         check_gateway(force=True)
-        print(f"\n[{now_iso()}] {label}: ativos " + ", ".join(f"{d}=SF{s}" for d, s in sf_map.items())
+        print(f"\n{bar}\n[{now_iso()}] {label}: ativos " + ", ".join(f"{d}=SF{s}" for d, s in sf_map.items())
               + ("" if txp == FIXED_MAX_POWER else f" | varredura de potência {list(txp)}"))
 
         # 1) Comanda quem precisa mudar e espera confirmação no CSV.
@@ -338,7 +380,7 @@ def main():
                     print(f"\n  {ed} sem pacotes há {args.stall_timeout:.0f} s; etapa segue sem ele")
                     active.remove(ed)
             sent = {ed: last[ed] - first[ed] + 1 if ed in first else 0 for ed in active}
-            print(f"\r  {label}: " + " ".join(f"{ed.replace('rak4630-sensor1', 'ED1')}={n}" for ed, n in sent.items()),
+            print(f"\r  {bar[:bar.index(']') + 6]} {label}: " + " ".join(f"{ed.replace('rak4630-sensor1', 'ED1')}={n}" for ed, n in sent.items()) + f" /{packets}",
                   end="", flush=True)
             if all(n >= packets for n in sent.values()):
                 break
@@ -349,11 +391,11 @@ def main():
         log.flush()
 
     try:
-        for label, sf_map, packets, txp in steps:
+        for index, (label, sf_map, packets, txp) in enumerate(steps, offset):
             redone = 0
             while True:
                 try:
-                    run_step(label, sf_map, packets, txp, redone)
+                    run_step(label, sf_map, packets, txp, redone, progress(index))
                     break
                 except GatewayDown as e:
                     redone += 1
@@ -361,7 +403,9 @@ def main():
                     # Comandos enviados durante a queda podem ter se perdido: reenvia tudo na etapa refeita.
                     commanded.clear()
                     commanded_txp.clear()
+        progress(len(all_steps))
     except KeyboardInterrupt:
+        interrupted = True
         print("\nInterrompido. Para retomar use --start-at com a etapa atual.")
     finally:
         set_step("")
@@ -370,6 +414,8 @@ def main():
     for ed in eds:
         send(ed, [(SF_CMD_PORT, [0, 7]), (TXP_CMD_PORT, list(FIXED_MAX_POWER))])
     print("Campanha encerrada; todos os EDs foram mandados para standby.")
+    if interrupted:
+        sys.exit(130)  # interrompido pelo usuário: o supervisor não retoma
 
 
 if __name__ == "__main__":

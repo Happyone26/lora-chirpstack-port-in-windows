@@ -655,8 +655,39 @@ mqttClient.on("message", (topic, payload) => {
 });
 mqttClient.on("error", err => console.error("mqtt error:", err.message));
 
+// Campaign progress written by tools/run_campaign.py next to the CSV (progress.json),
+// re-read on every scrape so Grafana can show the progress bar / current step / ETA.
+const PROGRESS_PATH = path.join(path.dirname(CSV_PATH), "progress.json");
+const campaignGauges = {
+  done: new client.Gauge({ name: "chirpstack_campaign_steps_done", help: "Etapas da campanha concluídas", registers: [register] }),
+  total: new client.Gauge({ name: "chirpstack_campaign_steps_total", help: "Etapas no plano da campanha", registers: [register] }),
+  phaseDone: new client.Gauge({ name: "chirpstack_campaign_phase_steps_done", help: "Etapas concluídas na fase atual", registers: [register] }),
+  phaseTotal: new client.Gauge({ name: "chirpstack_campaign_phase_steps_total", help: "Etapas da fase atual", registers: [register] }),
+  eta: new client.Gauge({ name: "chirpstack_campaign_eta_timestamp_seconds", help: "Previsão de término da campanha (Unix)", registers: [register] }),
+  updated: new client.Gauge({ name: "chirpstack_campaign_updated_timestamp_seconds", help: "Última atualização do progresso (Unix)", registers: [register] }),
+  step: new client.Gauge({ name: "chirpstack_campaign_step_info", help: "Etapa atual (valor 1; rótulos step e phase)", labelNames: ["step", "phase"], registers: [register] }),
+};
+
+function updateCampaignProgress() {
+  let p;
+  try {
+    p = JSON.parse(fs.readFileSync(PROGRESS_PATH, "utf8"));
+  } catch {
+    return; // sem campanha registrada ainda: não publica nada
+  }
+  campaignGauges.done.set(p.done);
+  campaignGauges.total.set(p.total);
+  campaignGauges.phaseDone.set(p.phase_done);
+  campaignGauges.phaseTotal.set(p.phase_total);
+  campaignGauges.eta.set(p.eta);
+  campaignGauges.updated.set(p.updated);
+  campaignGauges.step.reset();
+  campaignGauges.step.set({ step: p.step || "(fim)", phase: p.phase }, 1);
+}
+
 const server = http.createServer(async (req, res) => {
   if (req.url === "/metrics") {
+    updateCampaignProgress();
     res.setHeader("Content-Type", register.contentType);
     res.end(await register.metrics());
   } else if (req.url === "/health") {
