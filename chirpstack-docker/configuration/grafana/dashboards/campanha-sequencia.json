@@ -1,0 +1,938 @@
+{
+  "uid": "campanha-sequencia",
+  "title": "Campanha em sequência (sem pausas)",
+  "tags": [
+    "campanha",
+    "lorawan"
+  ],
+  "timezone": "utc",
+  "editable": true,
+  "schemaVersion": 39,
+  "refresh": "",
+  "time": {
+    "from": "2000-01-01T00:00:00.000Z",
+    "to": "2000-01-02T00:00:00.000Z"
+  },
+  "timepicker": {
+    "refresh_intervals": [
+      "1m",
+      "5m",
+      "15m"
+    ]
+  },
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      },
+      {
+        "name": "Fases",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "campanha-pg"
+        },
+        "enable": true,
+        "iconColor": "blue",
+        "target": {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "campanha-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT min(vt_inicio) AS time, 'Início da fase ' || fase AS text FROM etapas GROUP BY fase"
+        }
+      },
+      {
+        "name": "Quedas do gateway",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "campanha-pg"
+        },
+        "enable": true,
+        "iconColor": "red",
+        "target": {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "campanha-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT vt_inicio AS time, vt_fim AS timeend, 'Queda do gateway (' || round(duracao_s) || ' s) em ' || step || ' — etapa NÃO refeita; real: ' || to_char(real_inicio AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI') AS text FROM quedas"
+        }
+      },
+      {
+        "name": "Etapas",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "campanha-pg"
+        },
+        "enable": false,
+        "iconColor": "rgba(150,150,150,0.6)",
+        "target": {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "campanha-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT vt_inicio AS time, step || ' (real: ' || to_char(real_inicio AT TIME ZONE 'America/Sao_Paulo', 'DD/MM HH24:MI') || ')' AS text FROM etapas WHERE $__timeFilter(vt_inicio)"
+        }
+      }
+    ]
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "ed",
+        "label": "ED",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "campanha-pg"
+        },
+        "query": "SELECT DISTINCT device_name FROM pacotes ORDER BY 1",
+        "definition": "SELECT DISTINCT device_name FROM pacotes ORDER BY 1",
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "refresh": 1
+      },
+      {
+        "name": "fase",
+        "label": "Fase",
+        "type": "custom",
+        "query": "S,A,B,P",
+        "multi": true,
+        "includeAll": true,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [
+          {
+            "text": "All",
+            "value": "$__all",
+            "selected": true
+          },
+          {
+            "text": "S",
+            "value": "S",
+            "selected": false
+          },
+          {
+            "text": "A",
+            "value": "A",
+            "selected": false
+          },
+          {
+            "text": "B",
+            "value": "B",
+            "selected": false
+          },
+          {
+            "text": "P",
+            "value": "P",
+            "selected": false
+          }
+        ]
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "text",
+      "title": "",
+      "gridPos": {
+        "h": 3,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "options": {
+        "mode": "markdown",
+        "content": "**Campanha em sequência** — todas as etapas da campanha atual coladas uma na outra, **sem as pausas** entre elas (noites, quedas de energia, Ctrl+C). O eixo X é o **tempo acumulado de medição**: `01/01 00:00` = início da campanha, `01/01 10:00` = 10 h de medição. Só entra a última execução de cada etapa. Atualize os dados com `~/rak/tools/campaign_timeline.py` (ou `--watch 300` para atualizar a cada 5 min). Anotações: início de cada fase (azul) e quedas do gateway (vermelho); ative “Etapas” no topo para ver o nome de cada etapa."
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Tempo de medição no período",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "campanha-pg"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "campanha-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT sum(extract(epoch FROM least(vt_fim, $__timeTo()) - greatest(vt_inicio, $__timeFrom()))) FROM etapas WHERE vt_inicio < $__timeTo() AND vt_fim > $__timeFrom() AND fase IN ($fase)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "orientation": "auto",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Etapas no período",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "campanha-pg"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 3,
+        "x": 4,
+        "y": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "campanha-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) FROM etapas WHERE vt_inicio < $__timeTo() AND vt_fim > $__timeFrom() AND fase IN ($fase)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "orientation": "auto",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Pacotes recebidos",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "campanha-pg"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 3,
+        "x": 7,
+        "y": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "campanha-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) FROM pacotes WHERE $__timeFilter(vt) AND device_name IN ($ed) AND fase IN ($fase)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "orientation": "auto",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Quedas do gateway dentro de etapas",
+      "description": "Nenhum pacote de nenhum ED por mais de 45 s dentro de uma etapa que NÃO foi refeita. A PDR dessas etapas fica menor que a real.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "campanha-pg"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 3,
+        "x": 10,
+        "y": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "campanha-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT count(*) FROM quedas q JOIN etapas e USING (step) WHERE q.vt_inicio < $__timeTo() AND q.vt_fim > $__timeFrom() AND e.fase IN ($fase)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "orientation": "auto",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "PDR no período (%)",
+      "description": "Recebidos / (recebidos + buracos de FCnt), somando as etapas do período — mesmo método do analyze_collisions.py.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "campanha-pg"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 11,
+        "x": 13,
+        "y": 3
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "campanha-pg"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT $__timeTo()::timestamptz AS time, device_name AS metric, 100.0 * sum(recebidos) / nullif(sum(recebidos + perdidos), 0) AS value FROM etapa_ed WHERE vt_inicio < $__timeTo() AND vt_fim > $__timeFrom() AND device_name IN ($ed) AND fase IN ($fase) GROUP BY 2 ORDER BY 2"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 80
+              },
+              {
+                "color": "green",
+                "value": 95
+              }
+            ]
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value_and_name",
+        "orientation": "auto",
+        "justifyMode": "auto"
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "RSSI (dBm)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "campanha-pg"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "campanha-pg"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT vt AS time, device_name AS metric, rssi AS value FROM pacotes WHERE $__timeFilter(vt) AND device_name IN ($ed) AND fase IN ($fase) ORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dBm",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false,
+            "insertNulls": 30000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [
+            "last",
+            "min",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "SNR (dB)",
+      "description": "",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "campanha-pg"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "campanha-pg"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT vt AS time, device_name AS metric, snr AS value FROM pacotes WHERE $__timeFilter(vt) AND device_name IN ($ed) AND fase IN ($fase) ORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dB",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false,
+            "insertNulls": 30000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [
+            "last",
+            "min",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "PDR por etapa (%)",
+      "description": "Um degrau por etapa e ED: recebidos / (recebidos + buracos de FCnt).",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "campanha-pg"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "campanha-pg"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT time, metric, value FROM (\n  SELECT vt_inicio AS time, device_name AS metric, pdr AS value FROM etapa_ed WHERE device_name IN ($ed) AND fase IN ($fase) AND pdr IS NOT NULL \n  UNION ALL SELECT vt_fim - interval '2 milliseconds', device_name, pdr FROM etapa_ed WHERE device_name IN ($ed) AND fase IN ($fase) AND pdr IS NOT NULL \n  UNION ALL SELECT vt_fim - interval '1 millisecond', device_name, NULL FROM etapa_ed WHERE device_name IN ($ed) AND fase IN ($fase) AND pdr IS NOT NULL \n) x WHERE time >= $__timeFrom() AND time <= $__timeTo() ORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "min",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Vazão de uplink (bytes/s)",
+      "description": "Bytes de payload recebidos por minuto / 60, por ED.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "campanha-pg"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "campanha-pg"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT $__timeGroupAlias(vt, '1m'), device_name AS metric, sum(data_len) / 60.0 AS value FROM pacotes WHERE $__timeFilter(vt) AND device_name IN ($ed) AND fase IN ($fase) GROUP BY 1, 2 ORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 25,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false,
+            "insertNulls": 120000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [
+            "last",
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Taxa de colisão estimada (Pure ALOHA, %)",
+      "description": "Mesma referência teórica do dashboard principal (coluna aloha_ref_percent do exporter).",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "campanha-pg"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 25
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "campanha-pg"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT vt AS time, device_name AS metric, aloha_pct AS value FROM pacotes WHERE $__timeFilter(vt) AND device_name IN ($ed) AND fase IN ($fase) AND aloha_pct IS NOT NULL ORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 15,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false,
+            "insertNulls": 30000
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [
+            "last",
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Perda por colisão medida (%)",
+      "description": "1 − PDR da etapa / PDR do mesmo ED e SF quando estava sozinho (fase S). Só fases A e B; limitada a 0–100 %.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "campanha-pg"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 25
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "campanha-pg"
+          },
+          "format": "time_series",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT time, metric, value FROM (\n  SELECT vt_inicio AS time, device_name AS metric, colisao_medida AS value FROM etapa_ed WHERE device_name IN ($ed) AND fase IN ($fase) AND colisao_medida IS NOT NULL \n  UNION ALL SELECT vt_fim - interval '2 milliseconds', device_name, colisao_medida FROM etapa_ed WHERE device_name IN ($ed) AND fase IN ($fase) AND colisao_medida IS NOT NULL \n  UNION ALL SELECT vt_fim - interval '1 millisecond', device_name, NULL FROM etapa_ed WHERE device_name IN ($ed) AND fase IN ($fase) AND colisao_medida IS NOT NULL \n) x WHERE time >= $__timeFrom() AND time <= $__timeTo() ORDER BY 1"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "stepAfter",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [
+            "mean",
+            "min",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "Etapas",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "campanha-pg"
+      },
+      "gridPos": {
+        "h": 12,
+        "w": 24,
+        "x": 0,
+        "y": 34
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "campanha-pg"
+          },
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "rawSql": "SELECT e.ordem AS \"#\", e.step AS \"Etapa\", e.real_inicio AS \"Início real\", e.real_fim AS \"Fim real\",\n  extract(epoch FROM e.real_fim - e.real_inicio) AS \"Duração\",\n  max(x.n_eds) AS \"EDs\", round(avg(x.pdr)::numeric, 1) AS \"PDR média (%)\",\n  round(avg(x.colisao_medida)::numeric, 1) AS \"Colisão medida média (%)\",\n  round(avg(x.rssi_medio)::numeric, 1) AS \"RSSI médio\", round(avg(x.snr_medio)::numeric, 1) AS \"SNR médio\",\n  coalesce(nullif(e.observacoes, ''), '') ||\n    CASE WHEN EXISTS (SELECT 1 FROM quedas q WHERE q.step = e.step) THEN ' QUEDA DO GATEWAY NÃO REFEITA' ELSE '' END\n    AS \"Observações\"\nFROM etapas e LEFT JOIN etapa_ed x ON x.step = e.step AND x.device_name IN ($ed)\nWHERE e.vt_inicio < $__timeTo() AND e.vt_fim > $__timeFrom() AND e.fase IN ($fase)\nGROUP BY e.ordem, e.step, e.real_inicio, e.real_fim, e.observacoes ORDER BY e.ordem"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Duração"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Início real"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsLocal"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Fim real"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsLocal"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    }
+  ]
+}

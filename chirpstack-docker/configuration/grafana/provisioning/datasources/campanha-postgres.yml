@@ -1,0 +1,21 @@
+apiVersion: 1
+
+# Linha do tempo contínua da campanha (tools/campaign_timeline.py grava no banco
+# "campanha" do Postgres do stack). Usuário somente-leitura; o Postgres não é
+# exposto fora da rede do Docker.
+datasources:
+  - name: Campanha (sequência)
+    uid: campanha-pg
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: postgres:5432
+    user: grafana_campanha
+    isDefault: false
+    editable: false
+    jsonData:
+      database: campanha
+      sslmode: disable
+      postgresVersion: 1400
+      timescaledb: false
+    secureJsonData:
+      password: campanha
